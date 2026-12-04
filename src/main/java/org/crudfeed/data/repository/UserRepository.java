@@ -391,7 +391,8 @@ public class UserRepository {
                             f.getId(),
                             f.getNickname(),
                             flags.isUserConfirmed(),
-                            flags.isFriendConfirmed()
+                            flags.isFriendConfirmed(),
+                            f.getLastSeen()
                     );
                 })
                 .toList();

@@ -10,12 +10,16 @@ import org.hibernate.SessionFactory;
 import org.hibernate.Transaction;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
+
 @Repository
 public class ModRepository {
 
     private final SessionFactory sessionFactory;
+    private final UserRepository userRepository;
 
-    public ModRepository() {
+    public ModRepository(UserRepository userRepository) {
+        this.userRepository = userRepository;
         this.sessionFactory = HibernateUtil.getSessionFactory();
     }
 
@@ -114,7 +118,8 @@ public class ModRepository {
             return false;
         }
 
-        String hql = switch (action.toLowerCase()) {
+        String actionLowerCase = action.toLowerCase();
+        String hql = switch (actionLowerCase) {
             case "account-delete" -> "update User u set u.deleted = true where u.id = :targetId and u.deleted = false";
             case "post-delete" -> "update Post p set p.deleted = true where p.id = :targetId and p.deleted = false";
 
@@ -124,7 +129,6 @@ public class ModRepository {
             default -> null;
         };
 
-
         if (hql == null) {
             return false;
         }
@@ -132,13 +136,66 @@ public class ModRepository {
         try (Session session = sessionFactory.openSession()) {
             Transaction transaction = session.beginTransaction();
             try {
-                int updated = session.createMutationQuery(hql)
+                int updatedTarget = session.createMutationQuery(hql)
                         .setParameter("targetId", targetId)
                         .executeUpdate();
 
-                if (updated == 0) {
+                if (updatedTarget == 0) {
                     transaction.rollback();
                     return false;
+                }
+
+                if ("account-delete".equals(actionLowerCase)) {
+                    User user = session.createQuery(
+                                    "from User u where u.id = :targetId and u.deleted = false",
+                                    User.class
+                            )
+                            .setParameter("targetId", targetId)
+                            .uniqueResult();
+
+                    if (user == null) {
+                        transaction.rollback();
+                        return false;
+                    }
+
+                    session.createMutationQuery(
+                                    "update User u " +
+                                            "set u.deleted = true, " +
+                                            "u.email = :email, " +
+                                            "u.nickname = :nickname, " +
+                                            "u.updatedAt = :instant " +
+                                            "where u.id = :targetId and u.deleted = false"
+                            )
+                            .setParameter("targetId", targetId)
+                            .setParameter("email", "deleted_" + targetId + "_" + user.getEmail())
+                            .setParameter("nickname", "deleted_" + targetId + "_" + user.getNickname())
+                            .setParameter("instant", Instant.now())
+                            .executeUpdate();
+
+                    session.createMutationQuery(
+                                    "update Post p set p.deleted = true where p.userId = :targetId"
+                            )
+                            .setParameter("targetId", targetId)
+                            .executeUpdate();
+
+                    session.createMutationQuery(
+                                    "update Message m set m.deleted = true where m.senderId = :targetId"
+                            )
+                            .setParameter("targetId", targetId)
+                            .executeUpdate();
+
+                } else if ("account-restore".equals(actionLowerCase)) {
+                    session.createMutationQuery(
+                                    "update Post p set p.deleted = false where p.userId = :targetId"
+                            )
+                            .setParameter("targetId", targetId)
+                            .executeUpdate();
+
+                    session.createMutationQuery(
+                                    "update Message m set m.deleted = false where m.senderId = :targetId"
+                            )
+                            .setParameter("targetId", targetId)
+                            .executeUpdate();
                 }
 
                 transaction.commit();

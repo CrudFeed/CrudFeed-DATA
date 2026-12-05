@@ -131,6 +131,75 @@ public class PostRepository {
         }
     }
 
+    public List<ViewPostRequestDto> viewFeed(long oldestPostId) {
+        try (Session session = sessionFactory.openSession()) {
+            List<Post> posts;
+
+            if (oldestPostId <= 0) {
+                long newestPostId = getNewestPostId(session);
+
+                if (newestPostId <= 0) {
+                    return List.of();
+                }
+
+                posts = session.createQuery(
+                                "from Post p " +
+                                        "where p.deleted = false " +
+                                        "and p.banned = false " +
+                                        "and p.id <= :newestPostId " +
+                                        "order by p.createdAt desc, p.id desc",
+                                Post.class
+                        )
+                        .setParameter("newestPostId", newestPostId)
+                        .setMaxResults(20)
+                        .getResultList();
+            } else {
+                posts = session.createQuery(
+                                "from Post p " +
+                                        "where p.deleted = false " +
+                                        "and p.banned = false " +
+                                        "and p.id < :oldestPostId " +
+                                        "order by p.createdAt desc, p.id desc",
+                                Post.class
+                        )
+                        .setParameter("oldestPostId", oldestPostId)
+                        .setMaxResults(20)
+                        .getResultList();
+            }
+
+            return posts.stream()
+                    .map(post -> new ViewPostRequestDto(
+                            post.getId(),
+                            post.getUserId(),
+                            userRepository.getNicknameById(post.getUserId()),
+                            post.getContent(),
+                            getLikesCount(session, post.getId()),
+                            getDislikesCount(session, post.getId()),
+                            post.getCreatedAt(),
+                            post.getUpdatedAt()
+                    ))
+                    .toList();
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            return List.of();
+        }
+    }
+
+    private long getNewestPostId(Session session) {
+        var postId = session.createNativeQuery(
+                        "SELECT id FROM posts ORDER BY id DESC LIMIT 1",
+                        Long.class
+                )
+                .uniqueResult();
+
+        if (postId == null) {
+            return 0;
+        }
+
+        return postId;
+    }
+
     private long getLikesCount(Session session, long postId) {
         Long count = session.createNativeQuery(
                         "select count(*) from user_liked_posts where post_id = :postId",

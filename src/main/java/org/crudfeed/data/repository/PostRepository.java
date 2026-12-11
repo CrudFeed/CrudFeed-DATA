@@ -1,5 +1,6 @@
 package org.crudfeed.data.repository;
 
+import org.crudfeed.data.model.ReplyInfo;
 import org.crudfeed.protocol.dto.post.ViewPostRequestDto;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
@@ -9,7 +10,7 @@ import org.crudfeed.data.util.HibernateUtil;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
-import java.util.List;
+import java.util.*;
 
 @Repository
 public class PostRepository {
@@ -102,36 +103,7 @@ public class PostRepository {
         }
     }
 
-    public List<ViewPostRequestDto> viewFeed() {
-        try (Session session = sessionFactory.openSession()) {
-            List<Post> posts = session.createQuery(
-                    "from Post p " +
-                            "where p.deleted = false " +
-                            "and banned = false " +
-                            "order by p.createdAt asc",
-                    Post.class
-            ).getResultList();
-
-            return posts.stream()
-                    .map(post -> new ViewPostRequestDto(
-                            post.getId(),
-                            post.getUserId(),
-                            userRepository.getNicknameById(post.getUserId()),
-                            post.getContent(),
-                            getLikesCount(session, post.getId()),
-                            getDislikesCount(session, post.getId()),
-                            post.getCreatedAt(),
-                            post.getUpdatedAt()
-                    ))
-                    .toList();
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            return List.of();
-        }
-    }
-
-    public List<ViewPostRequestDto> viewFeed(long oldestPostId) {
+    public List<ViewPostRequestDto> viewFeedLimit(long oldestPostId) {
         try (Session session = sessionFactory.openSession()) {
             List<Post> posts;
 
@@ -167,19 +139,7 @@ public class PostRepository {
                         .getResultList();
             }
 
-            return posts.stream()
-                    .map(post -> new ViewPostRequestDto(
-                            post.getId(),
-                            post.getUserId(),
-                            userRepository.getNicknameById(post.getUserId()),
-                            post.getContent(),
-                            getLikesCount(session, post.getId()),
-                            getDislikesCount(session, post.getId()),
-                            post.getCreatedAt(),
-                            post.getUpdatedAt()
-                    ))
-                    .toList();
-
+            return makePostList(session, posts);
         } catch (Exception e) {
             e.printStackTrace();
             return List.of();
@@ -188,7 +148,7 @@ public class PostRepository {
 
     private long getNewestPostId(Session session) {
         var postId = session.createNativeQuery(
-                        "SELECT id FROM posts ORDER BY id DESC LIMIT 1",
+                        "select id from posts order by id desc limit 1",
                         Long.class
                 )
                 .uniqueResult();
@@ -198,6 +158,46 @@ public class PostRepository {
         }
 
         return postId;
+    }
+
+    private ReplyInfo getReplyInfo(Session session, Long replyToId) {
+        if (replyToId == null || replyToId <= 0) {
+            return null;
+        }
+
+        Post parentPost = session.find(Post.class, replyToId);
+        if (parentPost == null) {
+            return new ReplyInfo(null, "[deleted]");
+        }
+
+        String authorName = userRepository.getNicknameById(parentPost.getUserId());
+        String content = parentPost.getContent();
+
+        return new ReplyInfo(authorName, content);
+    }
+
+    public String replyToPost(long targetPostId, Post post) {
+        try (Session session = sessionFactory.openSession()) {
+            Transaction transaction = session.beginTransaction();
+            try {
+                if (targetPostId <= 0 || post == null) {
+                    return "Can not reply to empty post!";
+                }
+
+                post.setReplyToId(targetPostId);
+                session.persist(post);
+
+                transaction.commit();
+                return "Successfully replied!";
+            } catch (Exception e) {
+                if (transaction != null && transaction.getStatus().canRollback()) {
+                    transaction.rollback();
+                    return null;
+                }
+                e.printStackTrace();
+                return null;
+            }
+        }
     }
 
     private long getLikesCount(Session session, long postId) {
@@ -240,19 +240,7 @@ public class PostRepository {
                     .setParameter("userId", userId)
                     .getResultList();
 
-            return posts.stream()
-                    .map(p -> new ViewPostRequestDto(
-                            p.getId(),
-                            p.getUserId(),
-                            userRepository.getNicknameById(p.getUserId()),
-                            p.getContent(),
-                            getLikesCount(session, p.getId()),
-                            getDislikesCount(session, p.getId()),
-                            p.getCreatedAt(),
-                            p.getUpdatedAt()
-                    ))
-                    .toList();
-
+            return makePostList(session, posts);
         } catch (Exception e) {
             e.printStackTrace();
             return List.of();
@@ -269,19 +257,7 @@ public class PostRepository {
                     .setParameter("userId", userId)
                     .getResultList();
 
-            return posts.stream()
-                    .map(p -> new ViewPostRequestDto(
-                            p.getId(),
-                            p.getUserId(),
-                            userRepository.getNicknameById(p.getUserId()),
-                            p.getContent(),
-                            getLikesCount(session, p.getId()),
-                            getDislikesCount(session, p.getId()),
-                            p.getCreatedAt(),
-                            p.getUpdatedAt()
-                    ))
-                    .toList();
-
+            return makePostList(session, posts);
         } catch (Exception e) {
             e.printStackTrace();
             return List.of();
@@ -300,10 +276,19 @@ public class PostRepository {
                 return null;
             }
 
+            long replyToId = post.getReplyToId();
+            ReplyInfo replyInfo = getReplyInfo(session, postId);
+
+            String replyAuthorName = replyInfo.authorName();
+            String replyContent = replyInfo.content();
+
             return new ViewPostRequestDto(
                     post.getId(),
                     post.getUserId(),
                     userRepository.getNicknameById(post.getUserId()),
+                    replyToId,
+                    replyAuthorName,
+                    replyContent,
                     post.getContent(),
                     getLikesCount(session, post.getId()),
                     getDislikesCount(session, post.getId()),
@@ -328,23 +313,49 @@ public class PostRepository {
                     .setParameter("word", "%" + keyword + "%")
                     .getResultList();
 
-            return posts.stream()
-                    .map(p -> new ViewPostRequestDto(
-                            p.getId(),
-                            p.getUserId(),
-                            userRepository.getNicknameById(p.getUserId()),
-                            p.getContent(),
-                            getLikesCount(session, p.getId()),
-                            getDislikesCount(session, p.getId()),
-                            p.getCreatedAt(),
-                            p.getUpdatedAt()
-
-                    ))
-                    .toList();
+            return makePostList(session, posts);
         } catch (Exception e) {
             e.printStackTrace();
             return List.of();
         }
+    }
+
+    private List<ViewPostRequestDto> makePostList(Session session, List<Post> posts) {
+        List<ViewPostRequestDto> result = new ArrayList<>();
+
+        for (Post post : posts) {
+            Long rawReplyId = post.getReplyToId();
+
+            Long replyPostId = null;
+            String replyAuthorName = null;
+            String replyContent = null;
+
+            if (rawReplyId != null && rawReplyId > 0) {
+                ReplyInfo replyInfo = getReplyInfo(session, rawReplyId);
+
+                if (replyInfo != null) {
+                    replyPostId = rawReplyId;
+                    replyAuthorName = replyInfo.authorName();
+                    replyContent = replyInfo.content();
+                }
+            }
+
+            result.add(new ViewPostRequestDto(
+                    post.getId(),
+                    post.getUserId(),
+                    userRepository.getNicknameById(post.getUserId()),
+                    replyPostId,
+                    replyAuthorName,
+                    replyContent,
+                    post.getContent(),
+                    getLikesCount(session, post.getId()),
+                    getDislikesCount(session, post.getId()),
+                    post.getCreatedAt(),
+                    post.getUpdatedAt()
+            ));
+        }
+
+        return result;
     }
 
     public String likePost(long postId, long userId) {
